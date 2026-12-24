@@ -19,6 +19,10 @@ versions (`src/changelog.rs`).
 
 - Text in native UI can be struck through in its own color with the `strike` style
 
+#### iOS & Android
+
+- iPhone Duo opened up shows your sessions and tabs beside the open tab, and folding it keeps your place and what you typed
+
 ### Changed
 
 - Tables in chats have padded cells and give long text a readable width: short columns wrap to two lines first, then the table scrolls sideways

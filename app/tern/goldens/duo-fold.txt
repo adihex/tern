@@ -1,0 +1,63 @@
+# Folding iPhone Duo and opening it again while a chat is in use: the tab, its
+# scrollback, the half-typed line and the focus stay (duo-fold-opened,
+# duo-fold-folded, duo-fold-again). The list eases in beside the chat as the
+# phone opens (duo-fold-opening) and is gone at once when it folds; a drawer
+# left open folds into the list (duo-fold-drawer, duo-fold-from-drawer).
+size 867 669 3
+phone
+phone unfolded
+overscan 84
+home-indicator 21
+ready
+run "ls -G"
+tab new
+ready
+run "seq 1 80"
+touch down 1 560 400
+touch up 1 560 400
+wait 300
+type "echo half typed"
+expect "echo half typed"
+shot duo-fold-opened
+phone unfolded off
+size 382 644 3
+expect "echo half typed"
+shot duo-fold-folded
+phone unfolded
+size 867 669 3
+wait 400
+expect "echo half typed"
+shot duo-fold-again
+type " and more"
+expect "echo half typed and more"
+phone unfolded off
+size 382 644 3
+wait 300
+click .ph-menu
+wait 600
+shot duo-fold-drawer
+phone unfolded
+size 867 669 3
+wait 600
+shot duo-fold-from-drawer
+type " still"
+expect "echo half typed and more still"
+phone unfolded off
+size 382 644 3
+wait 300
+click .ph-menu
+wait 600
+click .ph-menu
+wait 60
+phone unfolded
+size 867 669 3
+wait 900
+shot duo-fold-closing-drawer
+phone unfolded off
+size 382 644 3
+wait 300
+freeze-anims
+phone unfolded
+size 867 669 3
+motion-at 60
+shot duo-fold-opening
