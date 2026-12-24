@@ -1,0 +1,26 @@
+# Tern on iPhone Duo, opened up (its viewport 867 × 669 points at 3×, the
+# right 84 under the side bar's safe-area inset, so the surface runs on past
+# the viewport's right edge): the phone shell with its list fixed beside the
+# open tab, not the desktop layout an iPad gets, and the widget bar along the
+# foot (duo-open). Choosing the other tab in the list moves neither
+# (duo-open-other); with the keyboard up the list and the widget bar make way
+# for the tab (duo-open-keyboard).
+size 867 669 3
+phone
+phone unfolded
+overscan 84
+home-indicator 21
+widgets set cwd git spacer cpu memory clock
+ready
+run "ls -G"
+tab new
+ready
+run "git log --oneline -6 --color=always"
+shot duo-open
+click ".dw-tab:not(.on)"
+wait 600
+shot duo-open-other
+home-indicator 0
+size 867 339 3
+wait 400
+shot duo-open-keyboard

@@ -431,7 +431,7 @@ pub struct Tern {
 	pub status_bar:           f64,
 	/// How far the surface runs on past the window's right edge (points), as
 	/// `--tn-over` on `<html>` ([`window::set_overscan`]).
-	#[cfg(target_os = "ios")]
+	#[cfg(native)]
 	pub overscan:             f64,
 	/// The panes.
 	pub stage:                stage::Stage,
@@ -865,7 +865,7 @@ impl Tern {
 			lights: None,
 			home_indicator: 0.0,
 			status_bar: 0.0,
-			#[cfg(target_os = "ios")]
+			#[cfg(native)]
 			overscan: 0.0,
 			stage: stage::Stage::default(),
 			palette: palette::Palette::default(),

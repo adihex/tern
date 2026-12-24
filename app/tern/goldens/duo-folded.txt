@@ -1,0 +1,15 @@
+# Tern on iPhone Duo, folded (its viewport 382 × 644 points at 3×): the
+# phone shell as any phone takes it, the top bar naming the tab, the pane
+# running edge to edge down to the window's foot. The menu button slides the
+# window aside onto the drawer (duo-folded-drawer), its sessions and tabs
+# listed under the host card.
+size 382 644 3
+phone
+overscan 84
+home-indicator 21
+ready
+run "ls -G"
+shot duo-folded
+click .ph-menu
+wait 600
+shot duo-folded-drawer

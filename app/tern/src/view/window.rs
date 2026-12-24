@@ -301,8 +301,10 @@ pub fn set_status_bar(app: &mut Tern, points: f64) {
 /// bar), where the window is not laid out and only what overflows its right
 /// edge shows. The phone shell's card, its bar and the surfaces that cover
 /// the screen run on into it (`phone.css`). The iOS app reports its host's
-/// `overscan` each frame.
-#[cfg(target_os = "ios")]
+/// `overscan` each frame; `overscan` stands in for it. A headless shot
+/// draws only the viewport, so the strip itself never shows in one: the
+/// card's right edge runs past the frame instead.
+#[cfg(native)]
 pub fn set_overscan(app: &mut Tern, points: f64) {
 	if app.overscan == points {
 		return;

@@ -83,7 +83,7 @@ use stencil_i18n::tr;
 use stencil_kit::{
 	DotState, StatusDot,
 	motion::{
-		Keyframe, SAMPLE_HZ,
+		Keyframe, OUT, SAMPLE_HZ,
 		fling::{self, SpringParams},
 		timing,
 	},
@@ -155,9 +155,16 @@ impl Reaction for Phone {
 			app.phone_ui.bar.prev = None;
 			set_open(app, false);
 		}
-		if app.phone_ui.bar.open || app.phone_ui.bar.drag.is_some() {
+		// In the Duo's list beside the chat the list is always there,
+		// so its rows stay in step without an open drawer.
+		if app.phone_ui.bar.duo || app.phone_ui.bar.open || app.phone_ui.bar.drag.is_some() {
 			sync_drawer(app);
 			super::phone_search::sync(app);
+		}
+		if app.phone_ui.bar.duo {
+			// The widget bar runs across the foot in Duo, so its faces
+			// follow the same renders as the drawer.
+			super::widgets::sync(app);
 		}
 	}
 }
@@ -176,11 +183,19 @@ const HOSTLESS: bool = cfg!(not(hosts));
 /// The widest window that takes the shell (px): an iPhone in portrait, an
 /// iPad's Slide Over.
 const COMPACT: f32 = 600.0;
+/// The window width (px) at which the shell shows as the list beside the
+/// chat (`html.tn-duo`): the Duo's inner display, 867 px wide beside its
+/// 84 px overscan, against the Android foldable's 760 px window.
+const DUO: f32 = 840.0;
+/// How far (px) and how long (ms) the list comes in as the phone opens up
+/// ([`spread`]).
+const SPREAD_X: f32 = 24.0;
+const SPREAD_MS: f64 = 240.0;
 /// The longest window side (dp) that still takes the shell on a screen at
 /// least 600 dp across ([`unfolded`]): a foldable phone opened up (the Galaxy
 /// Z Fold's and Pixel Fold's inner screens, about 750 × 830, either way up),
 /// short of the smallest tablets' long side.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 const UNFOLDED: i32 = 960;
 /// How far behind its place the drawer waits under the window, as a
 /// fraction of its width (the `-0.3` in `phone.css`): it follows the window
@@ -223,6 +238,9 @@ pub struct Phone {
 	/// A scenario made its screen a foldable phone's opened up (`phone
 	/// unfolded`).
 	unfolded:          bool,
+	/// The shell shows as the list beside the chat (`html.tn-duo`,
+	/// [`duo_wanted`]).
+	duo:               bool,
 	/// The drawer is open.
 	open:              bool,
 	/// Bumped as the drawer opens or closes, so a late hide leaves a newer
@@ -826,6 +844,9 @@ pub const fn touch_first(app: &mut Tern, touch_first: bool) {
 
 /// Whether the window should show the shell: a phone client's, at most
 /// [`COMPACT`] px wide or filling a foldable phone opened up ([`unfolded`]).
+/// On the Duo's unfolded display (867 px wide, over [`COMPACT`]),
+/// [`unfolded`] stands in for the phone, and the shell then shows as the
+/// list beside the chat (`html.tn-duo`, at [`DUO`] and wider).
 fn wanted(app: &Tern) -> bool {
 	let width = app.ui.viewport.w;
 	!app.is_embed()
@@ -839,14 +860,28 @@ fn wanted(app: &Tern) -> bool {
 /// shorter than [`UNFOLDED`] either way, as the software keyboard leaves it.
 /// Too small for the desktop's panes side by side and too wide for
 /// [`COMPACT`], it is a phone held in two hands. A phone on its side (under
-/// 600 dp across) and a tablet keep the desktop layouts. A scenario's `phone
-/// unfolded` stands in for one.
+/// 600 dp across) and a tablet keep the desktop layouts. On iOS the room
+/// itself says so ([`spreads`]): iPhone Duo's inner display on its side, the
+/// keyboard up or not. A scenario's `phone unfolded` stands in for one.
 fn unfolded(app: &Tern) -> bool {
 	#[cfg(target_os = "android")]
 	if let Some(screen) = stencil_platform::android::screen_dp() {
 		return screen.smallest >= 600 && screen.width.max(screen.height) < UNFOLDED;
 	}
+	#[cfg(target_os = "ios")]
+	if spreads(stencil_platform::ios::root_size()) {
+		return true;
+	}
 	app.phone_ui.bar.unfolded
+}
+
+/// Whether a root view of this size (points) has room for the list beside
+/// the window but not for the desktop's panes: wide enough for both
+/// ([`DUO`]), at least 600 high and shorter than [`UNFOLDED`]. Size alone
+/// decides, never the device's idiom, as Apple asks of apps on iPhone Duo.
+#[cfg(any(target_os = "ios", test))]
+fn spreads((width, height): (f32, f32)) -> bool {
+	(DUO..UNFOLDED as f32).contains(&width) && (600.0..=width).contains(&height)
 }
 
 /// Whether the window's screen is a large Android one (a tablet, an
@@ -860,6 +895,12 @@ fn large(app: &Tern) -> bool {
 	app.phone_ui.bar.large
 }
 
+/// Whether the shell's list stands beside its window (`html.tn-duo`):
+/// `duo_wanted`, as last applied.
+pub const fn duo(app: &Tern) -> bool {
+	app.phone_ui.bar.duo
+}
+
 /// Whether the touch client, wider than the shell, wears the desktop's sizes
 /// (`html.tn-desk`): on a large Android screen ([`large`]).
 pub const fn desk(app: &Tern) -> bool {
@@ -871,10 +912,58 @@ fn desk_wanted(app: &Tern) -> bool {
 	client(app) && !wanted(app) && large(app)
 }
 
+/// Whether the shell should show as the list beside the chat
+/// (`html.tn-duo`): the shell shows, the window fills a foldable phone
+/// opened up and is at least [`DUO`] px wide, so the list has a column of
+/// its own. The Android foldable's 760 px window stays under [`DUO`] and
+/// keeps the drawer.
+fn duo_wanted(app: &Tern) -> bool {
+	wanted(app) && unfolded(app) && app.ui.viewport.w >= DUO
+}
+
+/// Makes the drawer's element the Duo's permanent column: visible,
+/// interactive and reachable, as `mount` left it hidden and aria-hidden.
+fn duo_drawer(app: &mut Tern) {
+	let root = slot(&app.ui, "tn-drawer");
+	app.ui.remove_attr(root, "hidden");
+	app.ui.set_attr(root, "aria-hidden", "false");
+	app.ui.set_attr(root, "aria-modal", "false");
+	app.ui.remove_attr(root, "inert");
+}
+
+/// Restores the drawer's element to what `mount` gave it: hidden,
+/// aria-hidden, waiting for the drawer to slide in.
+fn drawer_at_rest(app: &mut Tern) {
+	let root = slot(&app.ui, "tn-drawer");
+	app.ui.set_attr(root, "hidden", true);
+	app.ui.set_attr(root, "aria-hidden", "true");
+	app.ui.set_attr(root, "aria-modal", "false");
+}
+
+/// The list comes in beside the chat as the phone opens up: a short way from
+/// the edge it stands at. The chat is in its place at once, so nothing that
+/// is being read or typed moves; folding only takes the list away.
+fn spread(app: &mut Tern) {
+	let still = app.ui.preferences().reduce_motion;
+	let root = slot(&app.ui, "tn-drawer");
+	let from = if still { 0.0 } else { -SPREAD_X };
+	let keys = vec![
+		Keyframe::new()
+			.set(P::Opacity, 0.0_f32)
+			.set(P::Transform, Transform::translate_x(from)),
+		Keyframe::new()
+			.set(P::Opacity, 1.0_f32)
+			.set(P::Transform, Transform::translate_x(0.0)),
+	];
+	app.ui
+		.animate(root, keys, timing(SPREAD_MS, OUT, Fill::None));
+}
+
 /// Turns the shell on or off as the window's width and the client call for it.
 ///
 /// `html.tn-phone`, the bell into the top bar and the settings sheet over the
-/// whole window, or back. Runs before the views sync (they read [`on`]).
+/// whole window, or back; `html.tn-duo` when the shell shows as the list
+/// beside the chat. Runs before the views sync (they read [`on`]).
 pub fn apply(app: &mut Tern) {
 	let desk = desk_wanted(app);
 	if desk != app.phone_ui.bar.desk {
@@ -883,7 +972,36 @@ pub fn apply(app: &mut Tern) {
 		let html = app.ui.root();
 		app.ui.toggle_class(html, "tn-desk", desk);
 	}
-	let on = wanted(app);
+	// `html.tn-duo` follows the width and the fold, not only the shell:
+	// widening past `DUO` or opening the fold must switch the list into
+	// place, and the shell going off takes it with it. The stored flag
+	// drives the drawer guards, so it lands before they read it.
+	let wanted = wanted(app);
+	let duo = duo_wanted(app);
+	if duo != app.phone_ui.bar.duo {
+		if duo {
+			// A drawer out, or on its way, goes back the ordinary way while
+			// the flag still lets it; its pending hide must not reach the
+			// list it becomes.
+			end_drag(app);
+			close(app);
+			app.phone_ui.bar.seq = app.phone_ui.bar.seq.wrapping_add(1);
+		}
+		app.phone_ui.bar.duo = duo;
+		let html = app.ui.root();
+		app.ui.toggle_class(html, "tn-duo", duo);
+		if duo {
+			// The list is a permanent column: visible, interactive,
+			// reachable.
+			duo_drawer(app);
+			if app.phone_ui.bar.on {
+				spread(app);
+			}
+		} else {
+			drawer_at_rest(app);
+		}
+	}
+	let on = wanted;
 	if on == app.phone_ui.bar.on {
 		return;
 	}
@@ -966,11 +1084,16 @@ fn present_hello(app: &mut Tern, win: NodeId) {
 	}
 }
 
-/// Re-renders once the window crossed [`COMPACT`] (each frame: a rotation,
-/// a resize, Slide Over) or moved to a screen of another class (a monitor
-/// connected for desktop mode).
+/// Re-renders once the window calls for another shell.
+///
+/// Each frame: it crossed [`COMPACT`] (a rotation, a resize, Slide Over),
+/// moved to a screen of another class (a monitor connected for desktop
+/// mode), or a phone opened up or folded ([`duo_wanted`]).
 pub fn follow(app: &mut Tern) {
-	if wanted(app) != app.phone_ui.bar.on || desk_wanted(app) != app.phone_ui.bar.desk {
+	if wanted(app) != app.phone_ui.bar.on
+		|| desk_wanted(app) != app.phone_ui.bar.desk
+		|| duo_wanted(app) != app.phone_ui.bar.duo
+	{
 		app.render();
 	}
 }
@@ -1731,7 +1854,8 @@ fn close_swiped(app: &mut Tern, target: Target) {
 	app.render();
 }
 
-/// Closes the drawer on pane `pane` of tab `index`.
+/// Shows pane `pane` of tab `index`; in the Duo's list beside the chat the
+/// drawer never closes, the pane just takes focus.
 fn show_pane(app: &mut Tern, index: usize, pane: u64) {
 	close(app);
 	app.session.select_tab(index);
@@ -1739,14 +1863,16 @@ fn show_pane(app: &mut Tern, index: usize, pane: u64) {
 	app.render();
 }
 
-/// Closes the drawer on tab `index` (another session's switches to it).
+/// Shows tab `index` (another session's switches to it); in the Duo's
+/// list beside the chat the drawer never closes, the tab just takes over.
 fn show_tab(app: &mut Tern, index: usize) {
 	close(app);
 	app.session.select_tab(index);
 	app.render();
 }
 
-/// Closes the drawer on a new tab in session `id`.
+/// Starts a new tab in session `id`; in the Duo's list beside the chat
+/// the drawer never closes, the tab just takes over.
 fn new_tab_in(app: &mut Tern, id: u64) {
 	close(app);
 	app.session.switch_space(id);
@@ -1783,9 +1909,18 @@ pub fn back(app: &mut Tern) -> bool {
 }
 
 /// Slides the drawer in, the keyboard in it; transient menus, the palette
-/// and the inbox close.
+/// and the inbox close. In the Duo's list beside the chat the list is
+/// already there: only the transients close.
 pub fn open(app: &mut Tern) {
 	if !app.phone_ui.bar.on || app.phone_ui.bar.open {
+		return;
+	}
+	if app.phone_ui.bar.duo {
+		menus::close(app);
+		palette::close(app);
+		if inbox::is_open(app) {
+			inbox::close(app);
+		}
 		return;
 	}
 	menus::close(app);
@@ -1803,8 +1938,15 @@ pub fn open(app: &mut Tern) {
 	app.ui.focus(root);
 }
 
-/// Slides the drawer out and gives the keyboard back to what had it.
+/// Slides the drawer out and gives the keyboard back to what had it. In
+/// the Duo's list beside the chat there is nothing to slide out: only
+/// the search and swipe finish, and the focus stays put.
 pub fn close(app: &mut Tern) {
+	if app.phone_ui.bar.duo {
+		super::phone_search::end(app);
+		super::phone_swipe::close(app);
+		return;
+	}
 	if !app.phone_ui.bar.open {
 		return;
 	}
@@ -1828,8 +1970,14 @@ fn reveal_tab(ui: &mut Document, root: NodeId) {
 }
 
 /// Shows the drawer open or closed; a closed one hides from assistive tech
-/// and the keyboard once it slid out of sight.
+/// and the keyboard once it slid out of sight. In the Duo's list beside
+/// the chat the list is always there: only the open state is kept, the
+/// classes and attrs that slide it stay as they are.
 fn set_open(app: &mut Tern, open: bool) {
+	if app.phone_ui.bar.duo {
+		app.phone_ui.bar.open = open;
+		return;
+	}
 	app.phone_ui.bar.open = open;
 	app.phone_ui.bar.seq = app.phone_ui.bar.seq.wrapping_add(1);
 	stop_settling(app);
@@ -1888,7 +2036,8 @@ fn moving(app: &Tern) -> [NodeId; 3] {
 
 /// A press on the edge strip: in a child page the page follows the
 /// pointer off ([`super::phone_nav::edge_down`]); at the pane's root the
-/// drawer follows it out.
+/// drawer follows it out. The Duo's list beside the chat has no edge:
+/// the strip is gone, and the page still pops in a child page.
 fn edge_down(app: &mut Tern, ev: &mut Event) {
 	if !app.phone_ui.bar.on || app.phone_ui.bar.open || ev.button != PointerButton::Primary {
 		return;
@@ -1896,34 +2045,44 @@ fn edge_down(app: &mut Tern, ev: &mut Event) {
 	if super::phone_nav::edge_down(app, ev) {
 		return;
 	}
+	if app.phone_ui.bar.duo {
+		return;
+	}
 	begin(app, 0.0, ev.x, ev.time);
 }
 
 /// The pointer moving on the edge strip: an edge pop's, else the drawer's.
+/// With the Duo's list beside the chat the strip is gone, so only the
+/// pop follows.
 fn edge_move(app: &mut Tern, ev: &Event, won: bool) {
-	if !super::phone_nav::edge_move(app, ev) {
+	if !super::phone_nav::edge_move(app, ev) && !app.phone_ui.bar.duo {
 		press_move(app, ev.x, ev.time, won);
 	}
 }
 
 /// The pointer let go of the edge strip: an edge pop's, else the drawer's.
+/// With the Duo's list beside the chat only the pop settles.
 fn edge_up(app: &mut Tern) {
-	if !super::phone_nav::edge_up(app) {
+	if !super::phone_nav::edge_up(app) && !app.phone_ui.bar.duo {
 		release(app);
 	}
 }
 
 /// The system took the edge strip's pointer: an edge pop's, else the
-/// drawer's.
+/// drawer's. With the Duo's list beside the chat only the pop cancels.
 fn edge_cancel(app: &mut Tern) {
-	if !super::phone_nav::edge_cancel(app) {
+	if !super::phone_nav::edge_cancel(app) && !app.phone_ui.bar.duo {
 		cancel(app);
 	}
 }
 
 /// A press on the open drawer or the scrim: a drag once it travels sideways
-/// toward the edge ([`press_move`]).
+/// toward the edge ([`press_move`]). The Duo's list beside the chat has
+/// no scrim and never drags.
 fn press(app: &mut Tern, button: PointerButton, x: f32, y: f32) {
+	if app.phone_ui.bar.duo {
+		return;
+	}
 	if app.phone_ui.bar.open && button == PointerButton::Primary {
 		app.phone_ui.bar.press = Some(stencil_math::Vec2::new(x, y));
 	}
@@ -1933,6 +2092,9 @@ fn press(app: &mut Tern, button: PointerButton, x: f32, y: f32) {
 /// gesture arena gave the drawer or scrim (`data-gesture-drag="left"`) the
 /// press, past the slop toward the edge.
 fn press_move(app: &mut Tern, x: f32, time: f64, won: bool) {
+	if app.phone_ui.bar.duo {
+		return;
+	}
 	if app.phone_ui.bar.drag.is_some() {
 		follow_drag(app, x, time);
 		return;
@@ -1951,8 +2113,12 @@ fn press_move(app: &mut Tern, x: f32, time: f64, won: bool) {
 	follow_drag(app, x, time);
 }
 
-/// Starts a drag at `from` (how far out the drawer is).
+/// Starts a drag at `from` (how far out the drawer is). The Duo's list
+/// beside the chat has no drag to start.
 fn begin(app: &mut Tern, from: f32, x: f32, time: f64) {
+	if app.phone_ui.bar.duo {
+		return;
+	}
 	stop_settling(app);
 	sync_drawer(app);
 	let root = slot(&app.ui, "tn-drawer");
@@ -1967,8 +2133,12 @@ fn begin(app: &mut Tern, from: f32, x: f32, time: f64) {
 	app.phone_ui.bar.drag = Some(Drag::new(from, x, width, time));
 }
 
-/// Moves the drawer with the pointer at `x` (document time `t`).
+/// Moves the drawer with the pointer at `x` (document time `t`). In the
+/// Duo's list beside the chat there is no drag in flight to follow.
 fn follow_drag(app: &mut Tern, x: f32, t: f64) {
+	if app.phone_ui.bar.duo {
+		return;
+	}
 	let Some(mut drag) = app.phone_ui.bar.drag else {
 		return;
 	};
@@ -1994,6 +2164,9 @@ fn follow_drag(app: &mut Tern, x: f32, t: f64) {
 /// never dragged is forgotten (a tap on the scrim closes on its click).
 fn release(app: &mut Tern) {
 	app.phone_ui.bar.press = None;
+	if app.phone_ui.bar.duo {
+		return;
+	}
 	let Some(drag) = app.phone_ui.bar.drag else {
 		return;
 	};
@@ -2119,8 +2292,12 @@ fn cancel(app: &mut Tern) {
 }
 
 /// Ends a drag: the drawer and the rest let go of the pointer's offsets and
-/// slide from there to where the open state puts them.
+/// slide from there to where the open state puts them. The Duo's list
+/// beside the chat never has one: [`apply`] ends it before the list stands.
 fn end_drag(app: &mut Tern) {
+	if app.phone_ui.bar.duo {
+		return;
+	}
 	if app.phone_ui.bar.drag.take().is_none() {
 		return;
 	}
@@ -2207,5 +2384,22 @@ impl Script {
 		}
 		app.render();
 		Ok(Settle::After(450.0))
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::spreads;
+
+	#[test]
+	fn only_a_foldable_opened_on_its_side_spreads() {
+		assert!(spreads((951.0, 669.0)), "iPhone Duo opened up");
+		assert!(!spreads((669.0, 951.0)), "opened up, held upright");
+		assert!(!spreads((466.0, 678.0)), "folded");
+		assert!(!spreads((956.0, 440.0)), "an iPhone Pro Max on its side");
+		assert!(!spreads((1133.0, 744.0)), "an iPad mini on its side");
+		assert!(!spreads((744.0, 1133.0)), "an iPad mini upright");
+		assert!(!spreads((795.0, 834.0)), "two thirds of an iPad's Split View");
+		assert!(!spreads((0.0, 0.0)), "before the first layout");
 	}
 }

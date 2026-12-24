@@ -248,6 +248,14 @@ pub enum World {
 	/// edge (0: none).
 	#[op("status-bar {points}")]
 	StatusBar(u16),
+	/// Has the surface run this many points on past the window's right
+	/// edge, under the right safe-area inset, as iPhone Duo's side bar does
+	/// (0: none). The window is not laid out there, so only what overflows
+	/// its right edge shows; a shot draws only the viewport, so the strip
+	/// itself never shows in one: the card's right edge runs past the frame
+	/// instead.
+	#[op("overscan {points}")]
+	Overscan(u16),
 	/// Sets the window glass to that opacity (%), translucent in shots for a
 	/// desktop to show through.
 	///
@@ -803,6 +811,11 @@ impl scenario::World for World {
 			},
 			Self::StatusBar(points) => {
 				super::window::set_status_bar(app, f64::from(*points));
+				app.render();
+				return Ok(Settle::After(SETTLED_MS));
+			},
+			Self::Overscan(points) => {
+				super::window::set_overscan(app, f64::from(*points));
 				app.render();
 				return Ok(Settle::After(SETTLED_MS));
 			},
